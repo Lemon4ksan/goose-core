@@ -15,7 +15,7 @@ All modules depend only on Goose `std` (plus Goose stdlib `json` in `core/json_e
 
 ```goose
 import std;
-import goose_core from "github.com/Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 fn main() {
     let crc = goose_core::crc32c("123456789");

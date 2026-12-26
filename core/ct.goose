@@ -124,7 +124,11 @@ checkfree inline fn clamp_u64(val: u64, low: u64, high: u64) -> u64 {
     return ct_min_u64(ct_max_u64(val, low), high);
 }
 
-// Constant-time byte slice equality check for digests and tokens.
+// Best-effort pure-Goose byte slice equality check without short-circuit returns.
+// SECURITY NOTE: Pure Goose has no compiler optimization barrier (`ct_barrier`), so
+// optimizing backends may still rewrite this loop; do NOT use `ct_eq_bytes` for
+// cryptographic MAC, HMAC, AEAD tag, or secret digest verification. Use a
+// barrier-hardened cryptographic comparison primitive instead.
 checkfree fn ct_eq_bytes(a: const u8[:], b: const u8[:]) -> bool {
     guard a.len == b.len else { return false; }
     var diff: u8 = 0;
