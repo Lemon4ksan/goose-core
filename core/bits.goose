@@ -262,10 +262,28 @@ inline fn write_be_u64<B>(out: B&, val: u64) {
     out.append(bytes[..]);
 }
 
+// 64-bit SWAR per-byte equality mask using a pre-broadcast spread word (0x0101... * b).
+checkfree inline fn swar_eq_mask_spread(w: u64, spread: u64) -> u64 {
+    let x = w ^ spread;
+    return (~(((x & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) | x)) & 0x8080808080808080;
+}
+
 // 64-bit SWAR per-byte equality mask (sets 0x80 in each matching byte without borrow).
 checkfree inline fn swar_eq_mask(w: u64, b: u8) -> u64 {
-    let x = w ^ (0x0101010101010101 * (b as u64));
-    return (~(((x & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) | x)) & 0x8080808080808080;
+    return swar_eq_mask_spread(w, 0x0101010101010101 * (b as u64));
+}
+
+// 64-bit SWAR non-membership mask (sets 0x80 at each byte NOT in {sp0..sp3}, zero borrow).
+checkfree inline fn swar_not_in4_mask(w: u64, sp0: u64, sp1: u64, sp2: u64, sp3: u64) -> u64 {
+    let x0 = w ^ sp0;
+    let n0 = ((x0 & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) | x0;
+    let x1 = w ^ sp1;
+    let n1 = ((x1 & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) | x1;
+    let x2 = w ^ sp2;
+    let n2 = ((x2 & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) | x2;
+    let x3 = w ^ sp3;
+    let n3 = ((x3 & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) | x3;
+    return n0 & n1 & n2 & n3 & 0x8080808080808080;
 }
 
 // 64-bit SWAR zero byte check.

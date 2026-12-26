@@ -186,6 +186,18 @@ fn test_utf8() {
     assert(goose_core::clamp_utf8_prefix_len("A\xF0\x9F\x98\x80", 5) == 5);
 }
 
+fn ref_crc32_bitwise(poly: u32, data: const u8[:]) -> u32 {
+    var c: u32 = 0xFFFFFFFF;
+    for b in data {
+        c ^= b;
+        for _ in 8 {
+            let mask: u32 = 0 - (c & 1);
+            c = (c >> 1) ^ (poly & mask);
+        }
+    }
+    return c ^ 0xFFFFFFFF;
+}
+
 fn test_crc32() {
     assert(goose_core::crc32_ieee("") == 0);
     assert(goose_core::crc32_ieee("123456789") == 0xCBF43926);
@@ -203,6 +215,40 @@ fn test_crc32() {
     let masked = goose_core::crc32c_mask(0xE3069283);
     assert(masked != 0xE3069283);
     assert(goose_core::crc32c_unmask(masked) == 0xE3069283);
+
+    // Slice-by-8 exhaustive length verification (0..127 bytes), unaligned slices, and streaming updates
+    var pat: u8[136] = [0; 136];
+    for i in 136 {
+        pat[i] = ((i * 37 + 13) & 0xFF) as! u8;
+    }
+    for n in 128 {
+        let s = pat[..n];
+        assert(goose_core::crc32_ieee(s) == ref_crc32_bitwise(0xEDB88320, s));
+        assert(goose_core::crc32c(s) == ref_crc32_bitwise(0x82F63B78, s));
+    }
+    // Unaligned offsets 1..7 over Slice-by-8 boundaries
+    for off in 1..8 {
+        let sub = pat[off..off + 73];
+        assert(goose_core::crc32_ieee(sub) == ref_crc32_bitwise(0xEDB88320, sub));
+        assert(goose_core::crc32c(sub) == ref_crc32_bitwise(0x82F63B78, sub));
+    }
+    // Streaming incremental chunks of varying sizes (1, 3, 5, 7, 8, 9, 13, remainder)
+    var st_ieee: u32 = 0;
+    var st_c:    u32 = 0;
+    let steps: i64[7] = [1, 3, 5, 7, 8, 9, 13];
+    var cur: i64 = 0;
+    for step in steps {
+        let next = cur + step;
+        guard cur >= 0 && next >= cur && next <= 127 else { break; }
+        st_ieee = goose_core::crc32_ieee_update(st_ieee, pat[cur..next]);
+        st_c = goose_core::crc32c_update(st_c, pat[cur..next]);
+        cur = next;
+    }
+    guard cur >= 0 && cur <= 127 else { assert(false); return; }
+    st_ieee = goose_core::crc32_ieee_update(st_ieee, pat[cur..127]);
+    st_c = goose_core::crc32c_update(st_c, pat[cur..127]);
+    assert(st_ieee == goose_core::crc32_ieee(pat[..127]));
+    assert(st_c == goose_core::crc32c(pat[..127]));
 }
 
 fn assert_b32_vec(plain: const u8[:], want_std: const u8[:], want_hex: const u8[:]) {
@@ -254,6 +300,32 @@ fn test_base32() {
     assert(goose_core::buf_append(tiny, "ok"));
     assert(!goose_core::base32_encode("foobar", tiny, false, false));
     assert(tiny[..] == "ok");
+
+    // Exhaustive lengths 0..64 roundtrip on both fixed and growable buffers
+    var b32_raw: u8[64] = [0; 64];
+    for i in 64 {
+        b32_raw[i] = ((i * 53 + 7) & 0xFF) as! u8;
+    }
+    var b32_enc: u8[>..] = [];
+    var b32_dec: u8[>..] = [];
+    for n in 65 {
+        b32_enc.clear();
+        b32_dec.clear();
+        assert(goose_core::base32_encode(b32_raw[..n], b32_enc, false, true));
+        assert(goose_core::base32_decode(b32_enc[..], b32_dec, true));
+        assert(b32_dec[..] == b32_raw[..n]);
+
+        b32_enc.clear();
+        b32_dec.clear();
+        assert(goose_core::base32hex_encode(b32_raw[..n], b32_enc, true, false));
+        assert(goose_core::base32hex_decode(b32_enc[..], b32_dec, false));
+        assert(b32_dec[..] == b32_raw[..n]);
+    }
+    // Invalid byte in second 8-char block rolls back output cleanly
+    var rb_dec: u8[..16] = [];
+    assert(goose_core::buf_append(rb_dec, "keep"));
+    assert(!goose_core::base32_decode("MZXW6YTBMZXW61TB", rb_dec, false));
+    assert(rb_dec[..] == "keep");
 
     // Chrome extension a..p ID roundtrip
     var digest16: u8[16] = [

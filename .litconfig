@@ -9,5 +9,6 @@ tests_dir = tests
 jobs = auto
 timeout = 120
 exclude = vendor/, tools/, examples/, bench/, .gemini/
+sloc_exclude = tests/, tools/, bench/, examples/, vendor/, .gemini/
 cc = tools/clutch_cc.sh
 cc_windows = tools/gcc_noavx.cmd

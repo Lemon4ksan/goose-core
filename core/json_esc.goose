@@ -1,20 +1,56 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Zero-allocation RFC 8259 JSON string escaping, formatting, escape decoding, and bounded reader bridge.
+// Zero-allocation RFC 8259 JSON string escaping, SWAR fast-skip, escape decoding, and bounded reader bridge.
 namespace goose_core;
 
 import std;
 import json;
 import core.ct;
+import core.bits;
 import core.math;
 import core.codec;
 import core.utf8;
 
+// 64-bit SWAR mask setting bit 7 on any byte < 0x20, >= 0x80, '"', or '\\'.
+checkfree inline fn swar_json_special_mask(w: u64) -> u64 {
+    let high = w & 0x8080808080808080;
+    let lo = w & 0x7F7F7F7F7F7F7F7F;
+    let lt20 = (lo - 0x2020202020202020) & (~lo) & 0x8080808080808080;
+    return high | lt20
+        | swar_eq_mask_spread(w, 0x2222222222222222)
+        | swar_eq_mask_spread(w, 0x5C5C5C5C5C5C5C5C);
+}
+
+// Advances from start over clean ASCII bytes (>= 0x20, < 0x80, != '"', != '\\') using 64-bit SWAR.
+checkfree fn swar_skip_json_clean(s: const u8[:], start: i64) -> i64 {
+    let n = s.len;
+    var i = start;
+    while i >= 0 && i <= n - 8 {
+        let m = swar_json_special_mask(read_le_u64(s, i));
+        if m != 0 {
+            return i + (ctz(m) >> 3);
+        }
+        i += 8;
+    }
+    while i >= 0 && i < n {
+        let c = s[i];
+        if c < 0x20 || c >= 0x80 || c == '"' || c == '\\' { return i; }
+        i += 1;
+    }
+    return i;
+}
+
 // Returns true if s contains no characters requiring RFC 8259 Section 7 escaping.
-checkfree inline fn is_json_plain_string(s: const u8[:]) -> bool {
-    for c in s {
+checkfree fn is_json_plain_string(s: const u8[:]) -> bool {
+    let n = s.len;
+    var i: i64 = 0;
+    while i >= 0 && i < n {
+        i = swar_skip_json_clean(s, i);
+        guard i >= 0 && i < n else { return true; }
+        let c = s[i];
         if c < 0x20 || c == '"' || c == '\\' { return false; }
+        i += 1;
     }
     return true;
 }
@@ -31,29 +67,46 @@ checkfree inline fn json_short_escape_seq(b: u8) -> const u8[:] {
     return "";
 }
 
-// Appends s to out with RFC 8259 Section 7 escape sequences (without surrounding quotes).
-fn escape_json_string<B>(s: const u8[:], out: B&) {
+inline fn append_json_escaped_byte<B>(b: u8, out: B&) {
+    let seq = json_short_escape_seq(b);
+    if seq.len > 0 {
+        out.append(seq);
+        return;
+    }
     let hex_chars = HEX_DIGITS_CASE[0];
-    for b in s {
-        let seq = json_short_escape_seq(b);
-        if seq.len > 0 {
-            out.append(seq);
-        } else if b < 0x20 {
-            let esc: u8[6] = ['\\', 'u', '0', '0', hex_chars[(b >> 4) & 0x0F], hex_chars[b & 0x0F]];
-            out.append(esc[..]);
-        } else {
-            out.push(b);
+    let esc: u8[6] = ['\\', 'u', '0', '0', hex_chars[(b >> 4) & 0x0F], hex_chars[b & 0x0F]];
+    out.append(esc[..]);
+}
+
+// Appends s to out with RFC 8259 Section 7 escape sequences (without surrounding quotes).
+// Uses 64-bit SWAR fast-skip to bulk-copy clean ASCII spans.
+fn escape_json_string<B>(s: const u8[:], out: B&) {
+    let n = s.len;
+    var run_start: i64 = 0;
+    var i:         i64 = 0;
+    while i >= 0 && i < n {
+        i = swar_skip_json_clean(s, i);
+        guard i >= 0 && i < n else { break; }
+        let b = s[i];
+        if b >= 0x80 {
+            i += 1;
+            continue;
         }
+        if i > run_start && run_start >= 0 && i <= n {
+            out.append(s[run_start..i]);
+        }
+        append_json_escaped_byte(b, out);
+        i += 1;
+        run_start = i;
+    }
+    if run_start >= 0 && run_start < n {
+        out.append(s[run_start..n]);
     }
 }
 
 inline fn format_json_quoted_with<B>(out: B&, s: const u8[:], suffix: const u8[:]) {
     out.push('"');
-    if is_json_plain_string(s) {
-        out.append(s);
-    } else {
-        escape_json_string(s, out);
-    }
+    escape_json_string(s, out);
     out.append(suffix);
 }
 
@@ -72,22 +125,42 @@ inline fn try_escape_json_byte<B>(b: u8, out: B&) -> bool {
     if seq.len > 0 {
         return buf_append(out, seq);
     }
-    if b < 0x20 {
-        let hex_chars = HEX_DIGITS_CASE[0];
-        let esc: u8[6] = ['\\', 'u', '0', '0', hex_chars[(b >> 4) & 0x0F], hex_chars[b & 0x0F]];
-        return buf_append(out, esc[..]);
-    }
-    return buf_push(out, b);
+    let hex_chars = HEX_DIGITS_CASE[0];
+    let esc: u8[6] = ['\\', 'u', '0', '0', hex_chars[(b >> 4) & 0x0F], hex_chars[b & 0x0F]];
+    return buf_append(out, esc[..]);
+}
+
+inline fn try_flush_json_run<B>(s: const u8[:], run_start: i64, end: i64, out: B&) -> bool {
+    if end <= run_start { return true; }
+    guard run_start >= 0 && end <= s.len else { return false; }
+    return buf_append(out, s[run_start..end]);
 }
 
 // Fallibly appends s to out with RFC 8259 Section 7 escapes, rolling back on overflow.
+// Uses 64-bit SWAR fast-skip to bulk-copy clean ASCII spans.
 fn try_escape_json_string<B>(s: const u8[:], out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
-    for b in s {
-        guard try_escape_json_byte(b, out) else { return false; }
+    let n = s.len;
+    var run_start: i64 = 0;
+    var i:         i64 = 0;
+    while i >= 0 && i < n {
+        i = swar_skip_json_clean(s, i);
+        guard i >= 0 && i < n else { break; }
+        let b = s[i];
+        if b >= 0x80 {
+            i += 1;
+            continue;
+        }
+        guard try_flush_json_run(s, run_start, i, out)
+            && try_escape_json_byte(b, out) else {
+            return false;
+        }
+        i += 1;
+        run_start = i;
     }
+    guard try_flush_json_run(s, run_start, n, out) else { return false; }
     committed = true;
     return true;
 }
@@ -97,11 +170,7 @@ inline fn try_format_json_quoted_with<B>(out: B&, s: const u8[:], suffix: const 
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     guard buf_push(out, '"' as u8) else { return false; }
-    if is_json_plain_string(s) {
-        guard buf_append(out, s) else { return false; }
-    } else {
-        guard try_escape_json_string(s, out) else { return false; }
-    }
+    guard try_escape_json_string(s, out) else { return false; }
     guard buf_append(out, suffix) else { return false; }
     committed = true;
     return true;
@@ -186,69 +255,96 @@ checkfree fn advance_json_unicode(rest: const u8[:]) -> u32, const u8[:], bool {
     return cp, rest[adv..], true;
 }
 
-fn decode_json_escape_step<B>(rest: const u8[:], dst: B&) -> const u8[:], bool {
-    guard rest.len > 0 else { return rest, false; }
-    let e = rest[0];
-    let after_e = rest[1..];
+fn decode_json_escape_at<B>(body: const u8[:], pos: i64, dst: B&) -> i64, bool {
+    let n = body.len;
+    guard pos >= 0 && pos < n else { return pos, false; }
+    let e = body[pos];
+    let after_e = pos + 1;
     if e == 'u' {
-        let cp, tail, ok_u = advance_json_unicode(after_e);
-        return tail, ok_u && try_push_utf8_codepoint(dst, cp);
+        let cp, next_pos, ok_u = decode_json_unicode_escape(body, after_e, n);
+        return next_pos, ok_u && try_push_utf8_codepoint(dst, cp);
     }
     let decoded_b, ok_short = map_json_short_escape(e);
     return after_e, ok_short && buf_push(dst, decoded_b);
 }
 
+fn decode_json_nonclean_at<B>(
+    body:          const u8[:],
+    pos:           i64,
+    dst:           B&,
+    saw_non_ascii: bool&,
+) -> i64, bool {
+    guard pos >= 0 && pos < body.len else { return pos, false; }
+    let c = body[pos];
+    if c == '\\' {
+        return decode_json_escape_at(body, pos + 1, dst);
+    }
+    if c >= 0x80 {
+        saw_non_ascii = true;
+        return pos + 1, buf_push(dst, c);
+    }
+    return pos, false;
+}
+
 // Decodes an escaped JSON string body text[at..end] directly into dst.
-// Scrubs and clears dst on invalid escapes, invalid UTF-8, or destination overflow.
+// Uses 64-bit SWAR fast-skip over clean ASCII spans; scrubs and clears dst on error.
 fn decode_json_string_into<B>(text: const u8[:], at: i64, end: i64, dst: B&) -> bool {
     dst.clear();
     guard at >= 0 && end >= at && end <= text.len else { return false; }
-    var rest = text[at..end];
-    while rest.len > 0 {
-        let c = rest[0];
-        rest = rest[1..];
-        if c != '\\' {
-            guard c >= 0x20 && c != '"' && buf_push(dst, c) else {
-                scrub_and_clear_decoded(dst);
-                return false;
-            }
-            continue;
-        }
-        let next_rest, ok_esc = decode_json_escape_step(rest, dst);
-        rest = next_rest;
-        guard ok_esc else {
+    let body = text[at..end];
+    let n = body.len;
+    var i:             i64  = 0;
+    var saw_non_ascii: bool = false;
+    while i >= 0 && i < n {
+        let next = swar_skip_json_clean(body, i);
+        guard try_flush_json_run(body, i, next, dst) else {
             scrub_and_clear_decoded(dst);
             return false;
         }
+        guard next >= 0 && next < n else { break; }
+        let after_pos, ok_step = decode_json_nonclean_at(body, next, dst, saw_non_ascii);
+        guard ok_step else {
+            scrub_and_clear_decoded(dst);
+            return false;
+        }
+        i = after_pos;
     }
-    guard validate_utf8(dst[..]) else { scrub_and_clear_decoded(dst); return false; }
+    if saw_non_ascii {
+        guard validate_utf8(dst[..]) else { scrub_and_clear_decoded(dst); return false; }
+    }
     return true;
+}
+
+checkfree fn validate_json_escape_at(body: const u8[:], e_pos: i64) -> i64, bool {
+    let n = body.len;
+    guard e_pos >= 0 && e_pos < n else { return e_pos, false; }
+    let e = body[e_pos];
+    if e == 'u' {
+        let _, next_pos, ok_u = decode_json_unicode_escape(body, e_pos + 1, n);
+        return next_pos, ok_u;
+    }
+    let _, ok_short = map_json_short_escape(e);
+    return e_pos + 1, ok_short;
 }
 
 // Validates an escaped or raw JSON string body text[at..end] for strict UTF-8 and valid surrogates.
 checkfree fn validate_json_string_body(text: const u8[:], at: i64, end: i64) -> bool {
     guard at >= 0 && end >= at && end <= text.len else { return false; }
-    var rest = text[at..end];
-    while rest.len > 0 {
-        let c = rest[0];
-        if c == '\\' {
-            rest = rest[1..];
-            guard rest.len > 0 else { return false; }
-            let e = rest[0];
-            rest = rest[1..];
-            if e == 'u' {
-                let _, tail, ok_u = advance_json_unicode(rest);
-                rest = tail;
-                guard ok_u else { return false; }
-            } else {
-                let _, ok_short = map_json_short_escape(e);
-                guard ok_short else { return false; }
-            }
+    let body = text[at..end];
+    let n = body.len;
+    var i: i64 = 0;
+    while i >= 0 && i < n {
+        i = swar_skip_json_clean(body, i);
+        guard i >= 0 && i < n else { return true; }
+        if body[i] == '\\' {
+            let next_pos, ok_esc = validate_json_escape_at(body, i + 1);
+            guard ok_esc else { return false; }
+            i = next_pos;
             continue;
         }
-        let cp, sz, ok_cp = decode_utf8(rest);
-        guard ok_cp && sz > 0 && sz <= rest.len && cp >= 0x20 && cp != '"' else { return false; }
-        rest = rest[sz..];
+        let cp, sz, ok_cp = decode_utf8(body[i..]);
+        guard ok_cp && sz > 0 && sz <= n - i && cp >= 0x20 && cp != '"' else { return false; }
+        i += sz;
     }
     return true;
 }

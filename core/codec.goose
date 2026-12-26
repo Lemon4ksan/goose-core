@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Safe buffer helpers, ASCII predicates, and zero-allocation decimal/hex integer codecs.
+// Safe buffer helpers and zero-allocation decimal/hex integer codecs.
 namespace goose_core;
 
 import std;
 import core.bits;
 import core.ct;
+import core.case;
+import core.split;
 
 // ---- Safe Fixed-Capacity and Growable Buffer Helpers -----------------------
 
@@ -53,6 +55,22 @@ fn buf_set(out: u8[>..]&, s: const u8[:]) -> bool {
     return true;
 }
 
+// Grows a fixed-capacity buffer by extra zero bytes if capacity permits.
+checkfree fn buf_grow_zero<B>(out: B&, extra: i64) -> bool {
+    guard extra >= 0 && out.len >= 0 && out.len <= out.cap && extra <= out.cap - out.len else {
+        return false;
+    }
+    out.resize(out.len + extra, 0);
+    return true;
+}
+
+// Grows a growable buffer by extra zero bytes.
+fn buf_grow_zero(out: u8[>..]&, extra: i64) -> bool {
+    guard extra >= 0 else { return false; }
+    out.resize(out.len + extra, 0);
+    return true;
+}
+
 // Shifts unconsumed bytes in arr[consumed..arr.len] to index 0..rem_len in-place.
 checkfree fn compact_wire_buffer<B>(arr: B&, consumed: i64) {
     guard consumed > 0 else { return; }
@@ -67,76 +85,6 @@ checkfree fn compact_wire_buffer<B>(arr: B&, consumed: i64) {
         arr[idx] = arr[src];
     }
     arr.resize(rem_len);
-}
-
-// ---- ASCII Predicates and Case Folding -------------------------------------
-
-checkfree inline fn ascii_to_lower(c: u8) -> u8 {
-    if c >= 'A' && c <= 'Z' { return c + 32; }
-    return c;
-}
-
-checkfree inline fn ascii_to_upper(c: u8) -> u8 {
-    if c >= 'a' && c <= 'z' { return c - 32; }
-    return c;
-}
-
-checkfree inline fn is_ascii_lower(b: u8) -> bool {
-    return b >= 'a' && b <= 'z';
-}
-
-checkfree inline fn is_ascii_upper(b: u8) -> bool {
-    return b >= 'A' && b <= 'Z';
-}
-
-checkfree inline fn is_ascii_alpha(b: u8) -> bool {
-    return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z');
-}
-
-checkfree inline fn is_ascii_digit(b: u8) -> bool {
-    return b >= '0' && b <= '9';
-}
-
-checkfree inline fn is_ascii_alphanumeric(b: u8) -> bool {
-    return is_ascii_alpha(b) || is_ascii_digit(b);
-}
-
-checkfree inline fn is_ascii_hexdigit(b: u8) -> bool {
-    return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F');
-}
-
-checkfree inline fn is_ascii_printable(b: u8) -> bool {
-    return b >= 0x20 && b <= 0x7E;
-}
-
-// Compares two byte slices for case-insensitive ASCII equality using 64-bit SWAR.
-checkfree fn eq_ascii_fold(str_a: const u8[:], str_b: const u8[:]) -> bool {
-    guard str_a.len == str_b.len else { return false; }
-    if str_a.len == 0 { return true; }
-    var i: i64 = 0;
-    while i + 8 <= str_a.len {
-        let wa = swar_to_lower_64(read_le_u64(str_a, i));
-        let wb = swar_to_lower_64(read_le_u64(str_b, i));
-        if wa != wb { return false; }
-        i += 8;
-    }
-    guard i >= 0 && i <= str_a.len else { return false; }
-    let ra = str_a[i..];
-    let rb = str_b[i..];
-    guard ra.len == rb.len else { return false; }
-    for k in ra.len {
-        if ascii_to_lower(ra[k]) != ascii_to_lower(rb[k]) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// Strips ASCII case-insensitive prefix from s, returning (remainder, true) if matched.
-checkfree fn strip_prefix_fold(s: const u8[:], prefix: const u8[:]) -> const u8[:], bool {
-    guard s.len >= prefix.len else { return s, false; }
-    guard eq_ascii_fold(s[..prefix.len], prefix) else { return s, false; }
-    return s[prefix.len..], true;
 }
 
 // ---- Hexadecimal Lookup Tables and Helpers ---------------------------------

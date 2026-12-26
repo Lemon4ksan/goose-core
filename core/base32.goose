@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // RFC 4648 Base32, Base32hex (extended hex), and Chrome extension a..p ID codecs.
+// Uses direct-slice pre-sized 5-byte <-> 8-char block codecs with 256-byte LUTs and rollback.
 namespace goose_core;
 
 import std;
@@ -77,34 +78,96 @@ const BASE32_HEX_DEC_LUT: const i8[256] = [
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
 ];
 
-inline fn base32_drain_bits<B>(
-    acc:       u32,
-    bits:      u32&,
-    emitted:   u32&,
-    max_chars: u32,
-    alphabet:  const u8[32]&,
-    out:       B&,
-) -> bool {
-    while bits >= 5 {
-        if max_chars > 0 && emitted >= max_chars {
-            return true;
-        }
-        bits -= 5;
-        let idx = ((acc >> bits) & 31) as! u8;
-        guard buf_push(out, alphabet[idx]) else { return false; }
-        emitted += 1;
+const BASE32_ENC_TAIL_CHARS: const i64[5] = [0, 2, 4, 5, 7];
+const BASE32_DEC_TAIL_BYTES: const i64[8] = [0, -1, 1, -1, 2, 3, -1, 4];
+
+checkfree inline fn base32_encoded_len(src_len: i64, max_chars: u32, padded: bool) -> i64 {
+    if src_len <= 0 { return 0; }
+    let full = src_len / 5;
+    let rem = src_len % 5;
+    let raw = full * 8 + BASE32_ENC_TAIL_CHARS[rem];
+    if max_chars > 0 {
+        return min<i64>(raw, max_chars);
     }
-    return true;
+    if padded && rem > 0 {
+        return (full + 1) * 8;
+    }
+    return raw;
 }
 
-inline fn base32_emit_padding<B>(emitted: u32, out: B&) -> bool {
-    let rem = emitted & 7;
-    if rem == 0 { return true; }
-    let pad_len = 8 - rem;
-    for _ in pad_len {
-        guard buf_push(out, '=') else { return false; }
+checkfree inline fn base32_encode_block5_into(
+    blk5:     const u8[:],
+    dst8:     u8[:],
+    alphabet: const u8[32]&,
+) {
+    guard blk5.len >= 5 && dst8.len >= 8 else { return; }
+    let b0 = blk5[0];
+    let b1 = blk5[1];
+    let b2 = blk5[2];
+    let b3 = blk5[3];
+    let b4 = blk5[4];
+    dst8[0] = alphabet[(b0 >> 3) & 31];
+    dst8[1] = alphabet[(((b0 & 0x07) << 2) | (b1 >> 6)) & 31];
+    dst8[2] = alphabet[(b1 >> 1) & 31];
+    dst8[3] = alphabet[(((b1 & 0x01) << 4) | (b2 >> 4)) & 31];
+    dst8[4] = alphabet[(((b2 & 0x0F) << 1) | (b3 >> 7)) & 31];
+    dst8[5] = alphabet[(b3 >> 2) & 31];
+    dst8[6] = alphabet[(((b3 & 0x03) << 3) | (b4 >> 5)) & 31];
+    dst8[7] = alphabet[b4 & 31];
+}
+
+checkfree fn base32_encode_tail_into(
+    tail:     const u8[:],
+    dst:      u8[:],
+    alphabet: const u8[32]&,
+    padded:   bool,
+) {
+    let dlen = dst.len;
+    let in_lim = min<i64>(tail.len, 5);
+    var acc:  u32 = 0;
+    var bits: u32 = 0;
+    var pos:  i64 = 0;
+    for b in tail[..in_lim] {
+        acc = (acc << 8) | b;
+        bits += 8;
+        while bits >= 5 && pos >= 0 && pos < dlen {
+            bits -= 5;
+            dst[pos] = alphabet[((acc >> bits) & 31) as! u8];
+            pos += 1;
+        }
+        if pos >= dlen { return; }
     }
-    return true;
+    if bits > 0 && pos >= 0 && pos < dlen {
+        dst[pos] = alphabet[((acc << (5 - bits)) & 31) as! u8];
+        pos += 1;
+    }
+    if padded {
+        while pos >= 0 && pos < dlen {
+            dst[pos] = '=';
+            pos += 1;
+        }
+    }
+}
+
+checkfree fn base32_encode_into_slice(
+    src:      const u8[:],
+    dst:      u8[:],
+    alphabet: const u8[32]&,
+    padded:   bool,
+) {
+    let n = src.len;
+    let dlen = dst.len;
+    var i: i64 = 0;
+    var o: i64 = 0;
+    while i >= 0 && i <= n - 5 && o >= 0 && o <= dlen - 8 {
+        base32_encode_block5_into(src[i..i + 5], dst[o..o + 8], alphabet);
+        i += 5;
+        o += 8;
+    }
+    guard i >= 0 && i <= n && o >= 0 && o <= dlen else { return; }
+    if o < dlen && i < n {
+        base32_encode_tail_into(src[i..], dst[o..], alphabet, padded);
+    }
 }
 
 fn base32_encode_with<B>(
@@ -114,33 +177,16 @@ fn base32_encode_with<B>(
     padded:    bool,
     out:       B&,
 ) -> bool {
+    let out_len = base32_encoded_len(src.len, max_chars, padded);
+    if out_len == 0 { return true; }
     let mark = out.len;
-    var committed = false;
-    defer if !committed { out.resize(mark); };
-
-    var acc:     u32 = 0;
-    var bits:    u32 = 0;
-    var emitted: u32 = 0;
-    for b in src {
-        if max_chars > 0 && emitted >= max_chars {
-            committed = true;
-            return true;
-        }
-        acc = (acc << 8) | (b as u32);
-        bits += 8;
-        guard base32_drain_bits(acc, bits, emitted, max_chars, alphabet, out) else {
-            return false;
-        }
+    guard buf_grow_zero(out, out_len) else { return false; }
+    let end = mark + out_len;
+    guard mark >= 0 && end >= mark && end <= out.len else {
+        out.resize(mark);
+        return false;
     }
-    if bits > 0 && (max_chars == 0 || emitted < max_chars) {
-        let idx = ((acc << (5 - bits)) & 31) as! u8;
-        guard buf_push(out, alphabet[idx]) else { return false; }
-        emitted += 1;
-    }
-    if padded && max_chars == 0 {
-        guard base32_emit_padding(emitted, out) else { return false; }
-    }
-    committed = true;
+    base32_encode_into_slice(src, out[mark..end], alphabet, padded && max_chars == 0);
     return true;
 }
 
@@ -160,6 +206,75 @@ checkfree fn strip_base32_padding(src: const u8[:], allow_padding: bool) -> cons
     return src[..end], true;
 }
 
+checkfree inline fn base32_decode_block8_into(
+    blk8: const u8[:],
+    dst5: u8[:],
+    lut:  const i8[256]&,
+) -> bool {
+    guard blk8.len >= 8 && dst5.len >= 5 else { return false; }
+    let v0 = lut[blk8[0]];
+    let v1 = lut[blk8[1]];
+    let v2 = lut[blk8[2]];
+    let v3 = lut[blk8[3]];
+    let v4 = lut[blk8[4]];
+    let v5 = lut[blk8[5]];
+    let v6 = lut[blk8[6]];
+    let v7 = lut[blk8[7]];
+    guard (v0 | v1 | v2 | v3 | v4 | v5 | v6 | v7) >= 0 else { return false; }
+    let u0 = v0 as! u32;
+    let u1 = v1 as! u32;
+    let u2 = v2 as! u32;
+    let u3 = v3 as! u32;
+    let u4 = v4 as! u32;
+    let u5 = v5 as! u32;
+    let u6 = v6 as! u32;
+    let u7 = v7 as! u32;
+    dst5[0] = ((u0 << 3) | (u1 >> 2)) as! u8;
+    dst5[1] = (((u1 & 3) << 6) | (u2 << 1) | (u3 >> 4)) as! u8;
+    dst5[2] = (((u3 & 15) << 4) | (u4 >> 1)) as! u8;
+    dst5[3] = (((u4 & 1) << 7) | (u5 << 2) | (u6 >> 3)) as! u8;
+    dst5[4] = (((u6 & 7) << 5) | u7) as! u8;
+    return true;
+}
+
+checkfree fn base32_decode_tail_into(tail: const u8[:], dst: u8[:], lut: const i8[256]&) -> bool {
+    let dlen = dst.len;
+    var acc:  u32 = 0;
+    var bits: u32 = 0;
+    var pos:  i64 = 0;
+    for ch in tail {
+        let v = lut[ch];
+        guard v >= 0 else { return false; }
+        acc = (acc << 5) | (v as! u32);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            guard pos >= 0 && pos < dlen else { return false; }
+            dst[pos] = ((acc >> bits) & 0xFF) as! u8;
+            pos += 1;
+        }
+    }
+    let pad_mask = ((1 as u32) << bits) - 1;
+    return bits < 5 && (acc & pad_mask) == 0 && pos == dlen;
+}
+
+checkfree fn base32_decode_into_slice(body: const u8[:], dst: u8[:], lut: const i8[256]&) -> bool {
+    let n = body.len;
+    let dlen = dst.len;
+    var i: i64 = 0;
+    var o: i64 = 0;
+    while i >= 0 && i <= n - 8 && o >= 0 && o <= dlen - 5 {
+        guard base32_decode_block8_into(body[i..i + 8], dst[o..o + 5], lut) else { return false; }
+        i += 8;
+        o += 5;
+    }
+    guard i >= 0 && i <= n && o >= 0 && o <= dlen else { return false; }
+    if i < n {
+        return base32_decode_tail_into(body[i..], dst[o..], lut);
+    }
+    return o == dlen;
+}
+
 fn base32_decode_with<B>(
     src:           const u8[:],
     lut:           const i8[256]&,
@@ -168,26 +283,19 @@ fn base32_decode_with<B>(
 ) -> bool {
     let body, ok_pad = strip_base32_padding(src, allow_padding);
     guard ok_pad else { return false; }
+    let rem = (body.len & 7) as! u8;
+    let tail_bytes = BASE32_DEC_TAIL_BYTES[rem];
+    guard tail_bytes >= 0 else { return false; }
+    let out_len = (body.len >> 3) * 5 + tail_bytes;
+    if out_len == 0 { return true; }
 
     let mark = out.len;
     var committed = false;
     defer if !committed { out.resize(mark); };
-
-    var acc:  u32 = 0;
-    var bits: u32 = 0;
-    for ch in body {
-        let v = lut[ch];
-        guard v >= 0 else { return false; }
-        acc = (acc << 5) | (v as! u32);
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            let byte_val = ((acc >> bits) & 0xFF) as! u8;
-            guard buf_push(out, byte_val) else { return false; }
-        }
-    }
-    let pad_mask = ((1 as u32) << bits) - 1;
-    guard bits < 5 && (acc & pad_mask) == 0 else { return false; }
+    guard buf_grow_zero(out, out_len) else { return false; }
+    let end = mark + out_len;
+    guard mark >= 0 && end >= mark && end <= out.len else { return false; }
+    guard base32_decode_into_slice(body, out[mark..end], lut) else { return false; }
     committed = true;
     return true;
 }

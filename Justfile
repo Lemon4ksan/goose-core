@@ -49,3 +49,21 @@ test pattern="tests" *args:
 # Run static G-CRAP complexity gate
 crap target="." threshold="25.0":
     goose-lit crap "{{ target }}" --threshold {{ threshold }}
+
+# Run compiled -O2 microbenchmark suite (median ns/op and MB/s)
+[unix]
+bench:
+    #!/usr/bin/env sh
+    set -eu
+    mkdir -p bin
+    if command -v clutch >/dev/null 2>&1; then
+        clutch build -O2 -o bin/bench_core bench/bench_core.goose
+    else
+        export GOOSE_CC="$(pwd)/tools/clutch_cc.sh"
+        goose build -O2 -o bin/bench_core bench/bench_core.goose
+    fi
+    ./bin/bench_core
+
+[windows]
+bench:
+    New-Item -ItemType Directory -Force -Path bin | Out-Null; if (Get-Command clutch -ErrorAction SilentlyContinue) { clutch build -O2 -o bin/bench_core.exe bench/bench_core.goose } else { $env:GOOSE_CC = (Resolve-Path tools/gcc_noavx.cmd).Path; goose build -O2 -o bin/bench_core.exe bench/bench_core.goose }; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; .\bin\bench_core.exe

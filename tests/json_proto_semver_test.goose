@@ -30,6 +30,22 @@ fn test_json_esc() {
 
     let cp_bmp, adv_bmp, ok_bmp = goose_core::decode_json_unicode_escape("0041", 0, 4);
     assert(ok_bmp && cp_bmp == 0x41 && adv_bmp == 4);
+    let cp_adv, tail_adv, ok_adv = goose_core::advance_json_unicode("0042rest");
+    assert(ok_adv && cp_adv == 0x42 && tail_adv == "rest");
+
+    // SWAR lane boundary checks (special char at every offset 0..15 + UTF-8 >= 0x80 passthrough)
+    assert(goose_core::is_json_plain_string("0123456789abcdef0123456789abcdef\xC3\xA9ok"));
+    assert(!goose_core::is_json_plain_string("0123456789abcdef\"tail"));
+    assert(!goose_core::is_json_plain_string("0123456789abcdef\\tail"));
+    assert(!goose_core::is_json_plain_string("0123456789abcdef\x1Ftail"));
+
+    var swar_out: u8[..128] = [];
+    let utf8_mix = "0123456789abcdef\xC3\xA9\"0123456789abcdef\\\n\xF0\x9F\x98\x80end";
+    assert(goose_core::try_escape_json_string(utf8_mix, swar_out));
+    assert(swar_out[..] == "0123456789abcdef\xC3\xA9\\\"0123456789abcdef\\\\\\n\xF0\x9F\x98\x80end");
+    var swar_dec: u8[..128] = [];
+    assert(goose_core::decode_json_string_into(swar_out[..], 0, swar_out.len, swar_dec));
+    assert(swar_dec[..] == utf8_mix);
 
     // UTF-16 surrogate pair for U+1F600 (D83D DE00)
     let cp_sp, adv_sp, ok_sp = goose_core::decode_json_unicode_escape("D83D\\uDE00", 0, 10);
