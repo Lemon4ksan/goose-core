@@ -196,7 +196,7 @@ checkfree fn decode_last_utf8(s: const u8[:]) -> i64, i64, bool {
     guard slen > 0 else { return 0xFFFD, 0, false; }
     var start = slen - 1;
     let limit = max(0, slen - 4);
-    while start > limit && start < slen && s[start] >= 0x80 && s[start] <= 0xBF {
+    while start > limit && start >= 0 && start < slen && s[start] >= 0x80 && s[start] <= 0xBF {
         start -= 1;
     }
     guard start >= 0 && start < slen else { return 0xFFFD, 1, false; }

@@ -513,6 +513,7 @@ checkfree fn rare_pair(needle: const u8[:]) -> i64, i64 {
     if BYTE_RANK[needle[1]] < BYTE_RANK[needle[0]] { a = 1; b = 0; }
     let limit = min(nlen, 255);
     for i in 2..limit {
+        guard i < nlen else { break; }
         let r_i = BYTE_RANK[needle[i]];
         guard a >= 0 && a < nlen && b >= 0 && b < nlen else { break; }
         if r_i < BYTE_RANK[needle[a]] {
@@ -599,7 +600,7 @@ checkfree inline fn two_way_match_right(needle: const u8[:], window: const u8[:]
     var i = max(start_i, 0);
     let wlen = min(needle.len, window.len);
     for k in i..wlen {
-        guard k < needle.len && k < window.len && needle[k] == window[k] else { break; }
+        guard k >= 0 && k < needle.len && k < window.len && needle[k] == window[k] else { break; }
         i = k + 1;
     }
     return i;
@@ -778,7 +779,7 @@ checkfree inline fn make_reverse_two_way(s: const u8[:]) -> TwoWay {
     }
     var bits = 0 as u64;
     let rp = max<i64>(0, min(period, slen));
-    let rest = if small { s[..rp] } else { s };
+    let rest = if small && rp >= 0 && rp <= slen { s[..rp] } else { s };
     for byte in rest {
         bits |= (1 as u64) << (byte & 63);
     }

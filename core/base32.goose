@@ -124,6 +124,7 @@ checkfree fn base32_encode_tail_into(
 ) {
     let dlen = dst.len;
     let in_lim = min<i64>(tail.len, 5);
+    guard in_lim >= 0 && in_lim <= tail.len else { return; }
     var acc:  u32 = 0;
     var bits: u32 = 0;
     var pos:  i64 = 0;

@@ -189,7 +189,7 @@ def decode_last_utf8 (s : Array UInt8) : Res (Int64 × Int64 × Bool) := do
   let mut start := slen - 1
   let limit := Hiss.max 0 (slen - 4)
   repeat
-    let _h0 ← if (start > limit) && (start < slen) then do
+    let _h0 ← if ((start > limit) && (start >= 0)) && (start < slen) then do
       let _h1 ← Hiss.get (s) (start)
       pure ((decide ((_h1) >= (0x80))) : Bool)
     else pure false
