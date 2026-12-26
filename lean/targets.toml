@@ -1,0 +1,77 @@
+gen_dir = "lean/CoreProofs/Gen"
+hiss_repo = "Lemon4ksan/hiss"
+hiss_version = "v0.7.0"
+lake_dir = "lean"
+lake_target = "CoreProofs"
+
+[release_assets."Linux/x86_64"]
+asset = "hiss-v0.7.0-linux-x64.tar.gz"
+sha256 = "8672a3cc019cc6bca4e0dddaa4e75875f7f8199428a79982827ca4dfa25db978"
+
+[release_assets."Darwin/arm64"]
+asset = "hiss-v0.7.0-macos-arm64.tar.gz"
+sha256 = "1360f0d6cea410ded61ec539c118655acbbc30bc53b45e3a7732675f3c071b91"
+
+[release_assets."Windows/AMD64"]
+asset = "hiss-v0.7.0-windows-x64.zip"
+sha256 = "5fb3d32305f454e7dab4ed5143517b0651df668b2eb17ad8b0e8b77e52587497"
+
+[[targets]]
+src = "core/math.goose"
+namespace = "CoreProofs.Gen.MathArith"
+out = "MathArith.lean"
+args = ["--follow-imports", "--fn", "mul_wide_u64,wymum,sat_mask_u32,sat_mask_u64,add_sat_u32,add_sat_u64,sub_sat_u32,sub_sat_u64,mul_sat_u32,mul_sat_u64,shl_sat_u64,add_sat_i64,sub_sat_i64,add_checked_u64,mul_checked_i64,mul_sat_i64,div_rem_u64,safe_euclid_divisor,rem_euclid_i64,div_euclid_i64"]
+
+[[targets]]
+src = "core/ct.goose"
+namespace = "CoreProofs.Gen.MathCt"
+out = "MathCt.lean"
+args = ["--follow-imports", "--fn", "ct_is_zero_u32,ct_is_zero_u64,ct_eq_u32,ct_lt_u32,ct_lt_u64,ct_mask_u32,ct_mask_u64,ct_select_u32,ct_select_u64,ct_min_u64,ct_max_u64,ct_min_i64,ct_max_i64,ct_abs_i64,clamp_i64"]
+
+[[targets]]
+src = "core/bits.goose"
+namespace = "CoreProofs.Gen.Bits"
+out = "Bits.lean"
+args = ["--follow-imports", "--fn", "rotl32,rotr32,rotl64,rotr64,is_pow2_u64,next_pow2_u64,read_le_u16,read_le_u24,read_le_u32,read_le_u64,read_be_u16,read_be_u24,read_be_u32,read_be_u64,write_le_u16,write_le_u32,write_le_u64,swar_eq_mask,swar_has_zero_byte,swar_has_byte,swar_has_ctl_or_del,swar_to_lower_64"]
+
+[[targets]]
+src = "core/codec.goose"
+namespace = "CoreProofs.Gen.Codec"
+out = "Codec.lean"
+args = ["--follow-imports", "--fn", "hex_digit_to_val,parse_dec_bounded,parse_u64_dec,parse_i64_dec,parse_u32_dec,parse_i32_dec"]
+
+[[targets]]
+src = "core/utf8.goose"
+namespace = "CoreProofs.Gen.Utf8"
+out = "Utf8.lean"
+args = ["--follow-imports", "--fn", "is_pure_ascii,find_crlf,skip_utf8_ascii_run,validate_utf8,decode_utf8,decode_last_utf8,decode_utf8_lossy,decode_last_utf8_lossy,encode_utf8_scalar_bytes"]
+
+[[targets]]
+src = "core/case.goose"
+namespace = "CoreProofs.Gen.Case"
+out = "Case.lean"
+args = ["--follow-imports", "--fn", "ascii_to_lower,ascii_to_upper,is_ascii_lower,is_ascii_upper,is_ascii_alpha,is_ascii_digit,is_ascii_alphanumeric,is_ascii_hexdigit,is_ascii_vchar,is_ascii_printable,is_tchar,is_uri_unreserved,to_lower_ascii"]
+
+[[targets]]
+src = "core/json_esc.goose"
+namespace = "CoreProofs.Gen.JsonEsc"
+out = "JsonEsc.lean"
+args = ["--follow-imports", "--fn", "swar_json_special_mask,swar_skip_json_clean,is_json_plain_string,json_short_escape_seq,pack_hex4_u32,combine_utf16_surrogates,map_json_short_escape"]
+
+[[targets]]
+src = "core/trim.goose"
+namespace = "CoreProofs.Gen.Trim"
+out = "Trim.lean"
+args = ["--follow-imports", "--fn", "is_lws,is_ascii_space,trim_lws_start,trim_lws_end,trim_lws,trim_ascii_space_start,trim_ascii_space_end,trim_ascii_space,trim_start_byte,trim_end_byte,trim_byte"]
+
+[[targets]]
+src = "core/random.goose"
+namespace = "CoreProofs.Gen.Random"
+out = "Random.lean"
+args = ["--follow-imports", "--fn", "splitmix64,new_wyrand,next_u64,next_u32,fast_range_biased_u64"]
+
+[[targets]]
+src = "core/split.goose"
+namespace = "CoreProofs.Gen.Split"
+out = "Split.lean"
+args = ["--follow-imports", "--fn", "make_byte_tokenizer,token_rest,find_unquoted_byte,split_once_unquoted_byte"]
