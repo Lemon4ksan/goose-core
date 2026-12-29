@@ -150,6 +150,53 @@ checkfree fn base32_encode_tail_into(
     }
 }
 
+// Branchless 80-byte -> 128-char SIMD Base32/Base32hex encoder (16x5 B -> 128 quintets -> ASCII).
+checkfree simd fn base32_encode_80_simd(
+    src:    const u8[:],
+    qx:     u8[128]&,
+    dst:    u8[128]&,
+    is_hex: bool,
+    upper:  bool,
+) {
+    guard src.len >= 80 else { return; }
+    var i: i64 = 0;
+    var o: i64 = 0;
+    for _ in 16 {
+        guard i >= 0 && i <= src.len - 5 && o >= 0 && o <= qx.len - 8 else { break; }
+        let b0 = src[i];
+        let b1 = src[i + 1];
+        let b2 = src[i + 2];
+        let b3 = src[i + 3];
+        let b4 = src[i + 4];
+        qx[o] = (b0 >> 3) & 31;
+        qx[o + 1] = (((b0 & 0x07) << 2) | (b1 >> 6)) & 31;
+        qx[o + 2] = (b1 >> 1) & 31;
+        qx[o + 3] = (((b1 & 0x01) << 4) | (b2 >> 4)) & 31;
+        qx[o + 4] = (((b2 & 0x0F) << 1) | (b3 >> 7)) & 31;
+        qx[o + 5] = (b3 >> 2) & 31;
+        qx[o + 6] = (((b3 & 0x03) << 3) | (b4 >> 5)) & 31;
+        qx[o + 7] = b4 & 31;
+        i += 5;
+        o += 8;
+    }
+    let alpha_base: u8 = if upper { 'A' } else { 'a' };
+    if is_hex {
+        let diff = (alpha_base - 10) - '0';
+        for k in 128 {
+            let x = qx[k];
+            let ge10: u8 = 0 - ((9 - x) >> 7);
+            dst[k] = x + '0' + (ge10 & diff);
+        }
+    } else {
+        let diff = ('2' - 26) - alpha_base;
+        for k in 128 {
+            let x = qx[k];
+            let ge26: u8 = 0 - ((25 - x) >> 7);
+            dst[k] = x + alpha_base + (ge26 & diff);
+        }
+    }
+}
+
 checkfree fn base32_encode_into_slice(
     src:      const u8[:],
     dst:      u8[:],
@@ -160,6 +207,18 @@ checkfree fn base32_encode_into_slice(
     let dlen = dst.len;
     var i: i64 = 0;
     var o: i64 = 0;
+    if n >= 80 && dlen >= 128 {
+        let is_hex = alphabet[0] == '0';
+        let upper = if is_hex { alphabet[10] == 'A' } else { alphabet[0] == 'A' };
+        var qx:  u8[128] = [0; 128];
+        var out: u8[128] = [0; 128];
+        while i >= 0 && i <= n - 80 && o >= 0 && o <= dlen - 128 {
+            base32_encode_80_simd(src[i..i + 80], qx, out, is_hex, upper);
+            dst[o..o + 128].copy_from(out[..]);
+            i += 80;
+            o += 128;
+        }
+    }
     while i >= 0 && i <= n - 5 && o >= 0 && o <= dlen - 8 {
         base32_encode_block5_into(src[i..i + 5], dst[o..o + 8], alphabet);
         i += 5;

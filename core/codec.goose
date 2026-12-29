@@ -150,15 +150,80 @@ checkfree inline fn nibble_hex_upper(n: u8) -> u8 {
     return if v < 10 { '0' + v } else { 'A' + (v - 10) };
 }
 
+// Branchless 16-byte -> 32-char SIMD hex encoder.
+// `alpha_off` is 39 for lowercase ('a' - '0' - 10) or 7 for uppercase ('A' - '0' - 10).
+checkfree simd fn encode_hex_16_simd(src: const u8[:], dst: u8[:], alpha_off: u8) {
+    guard src.len >= 16 && dst.len >= 32 else { return; }
+    var hi_n: u8[16] = [0; 16];
+    var lo_n: u8[16] = [0; 16];
+    for j in 16 {
+        let b = src[j];
+        hi_n[j] = b >> 4;
+        lo_n[j] = b & 0x0F;
+    }
+    for j in 16 {
+        let h = hi_n[j];
+        let l = lo_n[j];
+        let h_ge10: u8 = 0 - ((9 - h) >> 7);
+        let l_ge10: u8 = 0 - ((9 - l) >> 7);
+        let o = j * 2;
+        let o1 = o + 1;
+        guard o >= 0 && o < dst.len && o1 >= 0 && o1 < dst.len else { break; }
+        dst[o] = h + '0' + (h_ge10 & alpha_off);
+        dst[o1] = l + '0' + (l_ge10 & alpha_off);
+    }
+}
+
+// Branchless 32-char -> 16-byte SIMD hex decoder with full lane validation.
+checkfree simd fn decode_hex_32_simd(src: const u8[:], dst: u8[:]) -> bool {
+    guard src.len >= 32 && dst.len >= 16 else { return false; }
+    var vals:  u8[32] = [0; 32];
+    var bad_v: u8[32] = [0; 32];
+    for j in 32 {
+        let c = src[j];
+        let d_dig = c - '0';
+        let m_dig: u8 = 0 - (((d_dig - 10) & (~d_dig)) >> 7);
+        let d_alp = (c | 0x20) - 'a';
+        let m_alp: u8 = 0 - (((d_alp - 6) & (~d_alp)) >> 7);
+        bad_v[j] = ~(m_dig | m_alp);
+        vals[j] = (d_dig & m_dig) | ((d_alp + 10) & m_alp);
+    }
+    var bad_or: u8 = 0;
+    for j in 32 { bad_or |= bad_v[j]; }
+    if bad_or != 0 { return false; }
+    for j in 16 {
+        let k = j * 2;
+        let k1 = k + 1;
+        guard k >= 0 && k < vals.len && k1 >= 0 && k1 < vals.len else { break; }
+        dst[j] = (vals[k] << 4) | vals[k1];
+    }
+    return true;
+}
+
 // Encodes raw bytes as hexadecimal ASCII into out, rolling back on overflow.
 fn encode_hex<B>(src: const u8[:], out: B&, uppercase: bool = false) -> bool {
+    let n = src.len;
+    if n == 0 { return true; }
     let mark = out.len;
     var committed = false;
     defer if !committed { out.resize(mark); };
+    let out_len = n * 2;
+    guard out_len >= n && buf_grow_zero(out, out_len) else { return false; }
+    let end = mark + out_len;
+    guard mark >= 0 && end >= mark && end <= out.len else { return false; }
+    let dst = out[mark..end];
+    let alpha_off: u8 = if uppercase { 7 } else { 39 };
     let hex_chars = HEX_DIGITS_CASE[if uppercase { 1 } else { 0 }];
-    for b in src {
-        let pair: u8[2] = [hex_chars[(b >> 4) & 0x0F], hex_chars[b & 0x0F]];
-        guard buf_append(out, pair[..]) else { return false; }
+    var i: i64 = 0;
+    while i >= 0 && i <= n - 16 && i * 2 <= dst.len - 32 {
+        encode_hex_16_simd(src[i..i + 16], dst[i * 2..i * 2 + 32], alpha_off);
+        i += 16;
+    }
+    while i >= 0 && i < n && i * 2 + 1 < dst.len {
+        let b = src[i];
+        dst[i * 2] = hex_chars[(b >> 4) & 0x0F];
+        dst[i * 2 + 1] = hex_chars[b & 0x0F];
+        i += 1;
     }
     committed = true;
     return true;
@@ -166,17 +231,27 @@ fn encode_hex<B>(src: const u8[:], out: B&, uppercase: bool = false) -> bool {
 
 // Decodes an even-length hexadecimal ASCII slice into out, rolling back on error or overflow.
 fn decode_hex<B>(src: const u8[:], out: B&) -> bool {
-    guard (src.len & 1) == 0 else { return false; }
+    let n = src.len;
+    guard (n & 1) == 0 else { return false; }
+    if n == 0 { return true; }
     let mark = out.len;
     var committed = false;
     defer if !committed { out.resize(mark); };
+    let out_len = n >> 1;
+    guard buf_grow_zero(out, out_len) else { return false; }
+    let end = mark + out_len;
+    guard mark >= 0 && end >= mark && end <= out.len else { return false; }
+    let dst = out[mark..end];
     var i: i64 = 0;
-    while i + 2 <= src.len {
-        let pair = src[i..i + 2];
-        let hi = hex_digit_to_val(pair[0]);
-        let lo = hex_digit_to_val(pair[1]);
+    while i >= 0 && i <= n - 32 && (i >> 1) <= dst.len - 16 {
+        guard decode_hex_32_simd(src[i..i + 32], dst[(i >> 1)..(i >> 1) + 16]) else { return false; }
+        i += 32;
+    }
+    while i >= 0 && i + 2 <= n && (i >> 1) < dst.len {
+        let hi = hex_digit_to_val(src[i]);
+        let lo = hex_digit_to_val(src[i + 1]);
         guard (hi | lo) >= 0 else { return false; }
-        guard buf_push(out, (((hi as! u32) << 4) | (lo as! u32)) as! u8) else { return false; }
+        dst[i >> 1] = (((hi as! u32) << 4) | (lo as! u32)) as! u8;
         i += 2;
     }
     committed = true;

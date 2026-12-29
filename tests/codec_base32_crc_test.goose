@@ -341,11 +341,83 @@ fn test_base32() {
     assert(!goose_core::decode_chrome_id_ap("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", back16));
 }
 
+fn test_simd_hex_and_base32_boundaries() {
+    let lens: i64[16] = [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 79, 80, 81, 128, 256];
+    var raw: u8[256] = [0; 256];
+    for i in 256 { raw[i] = ((i * 73 + 19) & 0xFF) as! u8; }
+
+    var hex_lo: u8[>..] = [];
+    var hex_up: u8[>..] = [];
+    var dec:    u8[>..] = [];
+    for n in lens {
+        hex_lo.clear();
+        hex_up.clear();
+        dec.clear();
+        assert(goose_core::encode_hex(raw[..n], hex_lo, false));
+        assert(hex_lo.len == n * 2);
+        assert(goose_core::encode_hex(raw[..n], hex_up, true));
+        assert(hex_up.len == n * 2);
+        assert(goose_core::eq_ascii_fold(hex_lo[..], hex_up[..]));
+        assert(goose_core::decode_hex(hex_lo[..], dec));
+        assert(dec[..] == raw[..n]);
+        dec.clear();
+        assert(goose_core::decode_hex(hex_up[..], dec));
+        assert(dec[..] == raw[..n]);
+    }
+
+    // Single invalid hex char at every lane offset across 2 SIMD blocks (0..63) + rollback check
+    var bad_hex: u8[>..] = [];
+    assert(goose_core::encode_hex(raw[..32], bad_hex, false));
+    var bad_out: u8[>..] = [];
+    assert(goose_core::buf_append(bad_out, "keep"));
+    for pos in 64 {
+        let orig = bad_hex[pos];
+        bad_hex[pos] = 'g';
+        assert(!goose_core::decode_hex(bad_hex[..], bad_out));
+        assert(bad_out[..] == "keep");
+        bad_hex[pos] = '@';
+        assert(!goose_core::decode_hex(bad_hex[..], bad_out));
+        assert(bad_out[..] == "keep");
+        bad_hex[pos] = orig;
+    }
+
+    // Base32 & Base32hex SIMD boundaries (79, 80, 81, 159, 160, 161, 256)
+    let b32_lens: i64[7] = [79, 80, 81, 159, 160, 161, 256];
+    var e: u8[>..] = [];
+    var d: u8[>..] = [];
+    for n in b32_lens {
+        e.clear();
+        d.clear();
+        assert(goose_core::base32_encode(raw[..n], e, false, true));
+        assert(goose_core::base32_decode(e[..], d, true));
+        assert(d[..] == raw[..n]);
+
+        e.clear();
+        d.clear();
+        assert(goose_core::base32_encode(raw[..n], e, true, false));
+        assert(goose_core::base32_decode(e[..], d, false));
+        assert(d[..] == raw[..n]);
+
+        e.clear();
+        d.clear();
+        assert(goose_core::base32hex_encode(raw[..n], e, false, true));
+        assert(goose_core::base32hex_decode(e[..], d, true));
+        assert(d[..] == raw[..n]);
+
+        e.clear();
+        d.clear();
+        assert(goose_core::base32hex_encode(raw[..n], e, true, false));
+        assert(goose_core::base32hex_decode(e[..], d, false));
+        assert(d[..] == raw[..n]);
+    }
+}
+
 fn main() {
     test_codec_and_buffers();
     test_utf8();
     test_crc32();
     test_base32();
+    test_simd_hex_and_base32_boundaries();
     // CHECK: codec_base32_crc_ok=true
     print("codec_base32_crc_ok=true\n");
 }
