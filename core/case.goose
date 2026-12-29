@@ -98,33 +98,6 @@ checkfree inline fn is_uri_unreserved(b: u8) -> bool {
     return URI_UNRESERVED_LUT[b];
 }
 
-// Branchless 32-byte SIMD case-insensitive ASCII equality prefix check.
-// Returns (consumed_bytes, equal_so_far); stops at first mismatching 32-byte block.
-checkfree simd fn eq_ascii_fold_simd(str_a: const u8[:], str_b: const u8[:]) -> i64, bool {
-    let n = str_a.len;
-    guard n == str_b.len else { return 0, false; }
-    var diff: u8[32] = [0; 32];
-    var i:    i64    = 0;
-    while i >= 0 && i <= n - 32 {
-        let ba = str_a[i..i + 32];
-        let bb = str_b[i..i + 32];
-        for j in 32 {
-            let a = ba[j];
-            let b = bb[j];
-            let da = a - 'A';
-            let db = b - 'A';
-            let la = a | ((((da - 26) >> 7) & ((~da) >> 7)) << 5);
-            let lb = b | ((((db - 26) >> 7) & ((~db) >> 7)) << 5);
-            diff[j] |= la ^ lb;
-        }
-        var acc: u8 = 0;
-        for j in 32 { acc |= diff[j]; }
-        if acc != 0 { return i, false; }
-        i += 32;
-    }
-    return i, true;
-}
-
 // Transforms byte slice in-place to ASCII lowercase using branchless bit ops.
 checkfree fn make_ascii_lowercase(buf: u8[:]) {
     for &b in buf {
@@ -141,18 +114,13 @@ checkfree fn make_ascii_uppercase(buf: u8[:]) {
     }
 }
 
-// Compares two byte slices for case-insensitive ASCII equality using SIMD + 64-bit SWAR tail.
+// Compares two byte slices for case-insensitive ASCII equality using 64-bit SWAR.
 checkfree fn eq_ascii_fold(str_a: const u8[:], str_b: const u8[:]) -> bool {
     let n = str_a.len;
     guard n == str_b.len else { return false; }
     if n == 0 { return true; }
     var i: i64 = 0;
-    if n >= 32 {
-        let next_i, ok_simd = eq_ascii_fold_simd(str_a, str_b);
-        guard ok_simd else { return false; }
-        i = next_i;
-    }
-    while i >= 0 && i + 8 <= n {
+    while i + 8 <= n {
         let wa = swar_to_lower_64(read_le_u64(str_a, i));
         let wb = swar_to_lower_64(read_le_u64(str_b, i));
         if wa != wb { return false; }
