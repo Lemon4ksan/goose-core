@@ -64,24 +64,42 @@ checkfree inline fn first_quad_hit(i: i64, m0: u64, m1: u64, m2: u64, m3: u64) -
     return i + 24 + (ctz(m3) >> 3);
 }
 
-// Returns the 0-based index of the first occurrence of byte b in s, or -1 if absent.
-// Uses 32-byte unrolled pure-Goose 64-bit SWAR with zero C shims.
-checkfree fn index_of_byte(s: const u8[:], b: u8) -> i64 {
+// Branchless 32-byte SIMD single-byte scan returning first hit index or consumed offset.
+checkfree simd fn index_of_byte_simd(s: const u8[:], b: u8) -> i64 {
     let n = s.len;
-    guard n > 0 else { return -1; }
-    let spread = 0x0101010101010101 * (b as u64);
-    var i: i64 = 0;
-    while i + 32 <= n {
-        let m0 = swar_eq_mask_spread(read_le_u64(s, i), spread);
-        let m1 = swar_eq_mask_spread(read_le_u64(s, i + 8), spread);
-        let m2 = swar_eq_mask_spread(read_le_u64(s, i + 16), spread);
-        let m3 = swar_eq_mask_spread(read_le_u64(s, i + 24), spread);
-        if (m0 | m1 | m2 | m3) != 0 {
-            return first_quad_hit(i, m0, m1, m2, m3);
+    var lanes: u8[32] = [0; 32];
+    var i:     i64    = 0;
+    while i >= 0 && i <= n - 32 {
+        let blk = s[i..i + 32];
+        for j in 32 {
+            let x = blk[j] ^ b;
+            lanes[j] = ((x - 1) & (~x)) >> 7;
+        }
+        var hit: u8 = 0;
+        for j in 32 { hit |= lanes[j]; }
+        if hit != 0 {
+            for j in 32 {
+                if blk[j] == b { return i + j; }
+            }
         }
         i += 32;
     }
-    while i + 8 <= n {
+    return i;
+}
+
+// Returns the 0-based index of the first occurrence of byte b in s, or -1 if absent.
+// Uses 32-byte SIMD scanning with 64-bit SWAR + scalar tail.
+checkfree fn index_of_byte(s: const u8[:], b: u8) -> i64 {
+    let n = s.len;
+    guard n > 0 else { return -1; }
+    var i: i64 = 0;
+    if n >= 32 {
+        let pos = index_of_byte_simd(s, b);
+        if pos >= 0 && pos < n && s[pos] == b { return pos; }
+        i = pos;
+    }
+    let spread = 0x0101010101010101 * (b as u64);
+    while i >= 0 && i + 8 <= n {
         let hit = swar_eq_mask_spread(read_le_u64(s, i), spread);
         if hit != 0 {
             return i + (ctz(hit) >> 3);
@@ -121,14 +139,41 @@ checkfree fn last_index_of_byte(s: const u8[:], b: u8) -> i64 {
     return -1;
 }
 
-// Counts occurrences of byte b in s using 64-bit SWAR popcount.
+// Branchless 32-byte SIMD byte counter batching up to 255 blocks per lane accumulator.
+checkfree simd fn count_byte_simd(s: const u8[:], b: u8) -> i64, i64 {
+    let n = s.len;
+    var i:     i64 = 0;
+    var total: i64 = 0;
+    while i >= 0 && i <= n - 32 {
+        var acc:   u8[32] = [0; 32];
+        var batch: i64    = 0;
+        while batch < 255 && i >= 0 && i <= n - 32 {
+            let blk = s[i..i + 32];
+            for j in 32 {
+                let x = blk[j] ^ b;
+                acc[j] += ((x - 1) & (~x)) >> 7;
+            }
+            i += 32;
+            batch += 1;
+        }
+        for j in 32 { total += acc[j]; }
+    }
+    return i, total;
+}
+
+// Counts occurrences of byte b in s using 32-byte SIMD + 64-bit SWAR popcount tail.
 checkfree fn count_byte(s: const u8[:], b: u8) -> i64 {
     let n = s.len;
     guard n > 0 else { return 0; }
-    let spread = 0x0101010101010101 * (b as u64);
-    var cnt: i64 = 0;
     var i:   i64 = 0;
-    while i + 8 <= n {
+    var cnt: i64 = 0;
+    if n >= 32 {
+        let next_i, scnt = count_byte_simd(s, b);
+        i = next_i;
+        cnt = scnt;
+    }
+    let spread = 0x0101010101010101 * (b as u64);
+    while i >= 0 && i + 8 <= n {
         cnt += popcount(swar_eq_mask_spread(read_le_u64(s, i), spread));
         i += 8;
     }
@@ -155,18 +200,58 @@ checkfree fn unpack_small4(set: const u8[:]) -> u8, u8, u8, u8 {
     return b0, b1, b2, b3;
 }
 
-// 64-bit SWAR forward scan for small byte sets (1..4 bytes), avoiding 256-byte table setup.
+// Branchless 32-byte SIMD scanner for membership in 4 target bytes (or complement when invert).
+checkfree simd fn byteset_find_small4_simd(
+    s:      const u8[:],
+    b0:     u8,
+    b1:     u8,
+    b2:     u8,
+    b3:     u8,
+    invert: bool,
+) -> i64 {
+    let n = s.len;
+    let inv: u8 = if invert { 0x80 } else { 0 };
+    var lanes: u8[32] = [0; 32];
+    var i:     i64    = 0;
+    while i >= 0 && i <= n - 32 {
+        let blk = s[i..i + 32];
+        for j in 32 {
+            let c = blk[j];
+            let m0 = ((c ^ b0) - 1) & (~(c ^ b0));
+            let m1 = ((c ^ b1) - 1) & (~(c ^ b1));
+            let m2 = ((c ^ b2) - 1) & (~(c ^ b2));
+            let m3 = ((c ^ b3) - 1) & (~(c ^ b3));
+            lanes[j] = ((m0 | m1 | m2 | m3) ^ inv) & 0x80;
+        }
+        var hit: u8 = 0;
+        for j in 32 { hit |= lanes[j]; }
+        if hit != 0 {
+            for j in 32 {
+                if byte_in4(blk[j], b0, b1, b2, b3) != invert { return i + j; }
+            }
+        }
+        i += 32;
+    }
+    return i;
+}
+
+// 32-byte SIMD + 64-bit SWAR forward scan for small byte sets (1..4 bytes).
 checkfree fn byteset_find_small4(s: const u8[:], set: const u8[:], invert: bool) -> i64 {
     let n = s.len;
     guard n > 0 && set.len >= 1 && set.len <= 4 else { return -1; }
     let b0, b1, b2, b3 = unpack_small4(set);
+    var i: i64 = 0;
+    if n >= 32 {
+        let pos = byteset_find_small4_simd(s, b0, b1, b2, b3, invert);
+        if pos >= 0 && pos < n && byte_in4(s[pos], b0, b1, b2, b3) != invert { return pos; }
+        i = pos;
+    }
     let sp0 = 0x0101010101010101 * (b0 as u64);
     let sp1 = 0x0101010101010101 * (b1 as u64);
     let sp2 = 0x0101010101010101 * (b2 as u64);
     let sp3 = 0x0101010101010101 * (b3 as u64);
     let xor_mask: u64 = if invert { 0 } else { 0x8080808080808080 };
-    var i: i64 = 0;
-    while i + 8 <= n {
+    while i >= 0 && i + 8 <= n {
         let hit = swar_not_in4_mask(read_le_u64(s, i), sp0, sp1, sp2, sp3) ^ xor_mask;
         if hit != 0 {
             return i + (ctz(hit) >> 3);

@@ -317,6 +317,62 @@ fn bench_swar_bytes() {
         samples[r] = clock_ns() - t0;
     }
     emit_bench("eq_ascii_fold_4KB", it, 4096, samples[..], sink);
+
+    for r in ROUNDS {
+        let t0 = clock_ns();
+        for _ in it {
+            goose_core::make_ascii_lowercase(upper4k[..]);
+            sink += upper4k[0];
+        }
+        samples[r] = clock_ns() - t0;
+    }
+    emit_bench("make_ascii_lowercase_4KB", it, 4096, samples[..], sink);
+
+    for r in ROUNDS {
+        let t0 = clock_ns();
+        for _ in it { sink += (goose_core::swar_find_ctl(hay[..]) + 1) as u64; }
+        samples[r] = clock_ns() - t0;
+    }
+    emit_bench("swar_find_ctl_4KB", it, 4096, samples[..], sink);
+
+    for r in ROUNDS {
+        let t0 = clock_ns();
+        for _ in it { sink += (goose_core::count_byte(hay[..], 'a') + 1) as u64; }
+        samples[r] = clock_ns() - t0;
+    }
+    emit_bench("count_byte_4KB", it, 4096, samples[..], sink);
+}
+
+fn bench_hex() {
+    var raw4k: u8[4096] = [0; 4096];
+    fill_pseudo_bytes(raw4k[..]);
+    var enc:     u8[..8192]  = [];
+    var dec:     u8[..4096]  = [];
+    var samples: i64[ROUNDS] = [0; ROUNDS];
+    var sink:    u64         = 1;
+
+    let it: i64 = 5000;
+    for r in ROUNDS {
+        let t0 = clock_ns();
+        for _ in it {
+            enc.clear();
+            assert(goose_core::encode_hex(raw4k[..], enc, false));
+            sink += enc.len as u64;
+        }
+        samples[r] = clock_ns() - t0;
+    }
+    emit_bench("encode_hex_4KB", it, 4096, samples[..], sink);
+
+    for r in ROUNDS {
+        let t0 = clock_ns();
+        for _ in it {
+            dec.clear();
+            assert(goose_core::decode_hex(enc[..], dec));
+            sink += dec.len as u64;
+        }
+        samples[r] = clock_ns() - t0;
+    }
+    emit_bench("decode_hex_4KB", it, enc.len, samples[..], sink);
 }
 
 fn main() {
@@ -324,4 +380,5 @@ fn main() {
     bench_json_esc();
     bench_base32();
     bench_swar_bytes();
+    bench_hex();
 }

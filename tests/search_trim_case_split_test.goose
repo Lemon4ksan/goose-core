@@ -179,11 +179,58 @@ fn test_split() {
     assert(ok_uq && uq_h == "a=\"x;\\\"y\"" && uq_t == "b=1");
 }
 
+fn test_simd_search_and_case_boundaries() {
+    let lens: i64[16] = [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 79, 80, 81, 128, 256];
+    var lo: u8[256] = [0; 256];
+    var up: u8[256] = [0; 256];
+    for i in 256 {
+        let b = ('a' + ((i % 26) as! u8));
+        lo[i] = b;
+        up[i] = b - 32;
+    }
+    for n in lens {
+        assert(goose_core::eq_ascii_fold(lo[..n], up[..n]));
+    }
+    // Single mismatch at every lane offset (0..95)
+    for pos in 96 {
+        let orig = up[pos];
+        up[pos] = '!';
+        assert(!goose_core::eq_ascii_fold(lo[..96], up[..96]));
+        up[pos] = orig;
+    }
+
+    // index_of_byte and find_byteset/find_not_byteset at every lane offset 0..95
+    var buf: u8[96] = ['x'; 96];
+    assert(goose_core::index_of_byte(buf[..], 'Z') == -1);
+    assert(goose_core::find_byteset(buf[..], "Z\r\n\t") == -1);
+    assert(goose_core::find_not_byteset(buf[..], "xyzw") == -1);
+    for pos in 96 {
+        buf[pos] = 'Z';
+        assert(goose_core::index_of_byte(buf[..], 'Z') == pos);
+        assert(goose_core::find_byteset(buf[..], "\rZ\n\t") == pos);
+        assert(goose_core::find_not_byteset(buf[..], "xyzw") == pos);
+        buf[pos] = 'x';
+    }
+
+    // count_byte across multiple 255-block (8160B) SIMD accumulator batches
+    var big: u8[>..] = [];
+    big.resize(9000, 'A');
+    assert(goose_core::count_byte(big[..], 'A') == 9000);
+    assert(goose_core::count_byte(big[..], 'B') == 0);
+    big[0] = 'B';
+    big[8159] = 'B';
+    big[8160] = 'B';
+    big[8999] = 'B';
+    assert(goose_core::count_byte(big[..], 'B') == 4);
+    assert(goose_core::count_byte(big[..], 'A') == 8996);
+}
+
 fn main() {
     test_case();
     test_search();
     test_trim();
     test_split();
+    test_simd_search_and_case_boundaries();
     // CHECK: search_trim_case_split_ok=true
     print("search_trim_case_split_ok=true");
 }
