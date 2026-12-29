@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/Lemon4ksan/goose-core/compare/v0.1.0...v0.1.1) (2026-12-29)
+
+
+### Performance Improvements
+
+* **simd:** add checkfree SIMD kernels for search, case fold, hex, and base32 encode ([524e93d](https://github.com/Lemon4ksan/goose-core/commit/524e93d8fcb8e9ee4694bbd48e91efacdc0a98dc))
+
 ## 0.1.0 (2026-12-26)
 
 
