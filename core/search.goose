@@ -88,18 +88,23 @@ checkfree simd fn index_of_byte_simd(s: const u8[:], b: u8) -> i64 {
 }
 
 // Returns the 0-based index of the first occurrence of byte b in s, or -1 if absent.
-// Uses 32-byte SIMD scanning with 64-bit SWAR + scalar tail.
+// Uses 32-byte unrolled pure-Goose 64-bit SWAR with zero C shims.
 checkfree fn index_of_byte(s: const u8[:], b: u8) -> i64 {
     let n = s.len;
     guard n > 0 else { return -1; }
-    var i: i64 = 0;
-    if n >= 32 {
-        let pos = index_of_byte_simd(s, b);
-        if pos >= 0 && pos < n && s[pos] == b { return pos; }
-        i = pos;
-    }
     let spread = 0x0101010101010101 * (b as u64);
-    while i >= 0 && i + 8 <= n {
+    var i: i64 = 0;
+    while i + 32 <= n {
+        let m0 = swar_eq_mask_spread(read_le_u64(s, i), spread);
+        let m1 = swar_eq_mask_spread(read_le_u64(s, i + 8), spread);
+        let m2 = swar_eq_mask_spread(read_le_u64(s, i + 16), spread);
+        let m3 = swar_eq_mask_spread(read_le_u64(s, i + 24), spread);
+        if (m0 | m1 | m2 | m3) != 0 {
+            return first_quad_hit(i, m0, m1, m2, m3);
+        }
+        i += 32;
+    }
+    while i + 8 <= n {
         let hit = swar_eq_mask_spread(read_le_u64(s, i), spread);
         if hit != 0 {
             return i + (ctz(hit) >> 3);
@@ -1051,7 +1056,7 @@ checkfree fn swar_find_ctl(s: const u8[:]) -> i64 {
     return n;
 }
 
-// Scans for the HTTP CRLFCRLF (\r\n\r\n) header terminator using SWAR '\r' search + 32-bit match.
+// Scans for the HTTP CRLFCRLF (\r\n\r\n) header terminator using 32-byte SIMD '\r' search + 32-bit match.
 checkfree fn fast_find_crlfcrlf(s: const u8[:]) -> i64 {
     let n = s.len;
     guard n >= 4 else { return -1; }
@@ -1060,7 +1065,19 @@ checkfree fn fast_find_crlfcrlf(s: const u8[:]) -> i64 {
     var i: i64 = 0;
     while i >= 0 && i <= limit {
         guard end >= i && end <= n else { return -1; }
-        let rel = index_of_byte(s[i..end], '\r');
+        let win = s[i..end];
+        var rel: i64 = -1;
+        if win.len >= 32 {
+            let simd_pos = index_of_byte_simd(win, '\r');
+            if simd_pos >= 0 && simd_pos < win.len && win[simd_pos] == '\r' {
+                rel = simd_pos;
+            } else if simd_pos >= 0 && simd_pos < win.len {
+                let tail_rel = index_of_byte(win[simd_pos..], '\r');
+                if tail_rel >= 0 { rel = simd_pos + tail_rel; }
+            }
+        } else {
+            rel = index_of_byte(win, '\r');
+        }
         if rel < 0 { return -1; }
         let pos = i + rel;
         if read_le_u32(s, pos) == 0x0A0D0A0D {
