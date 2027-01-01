@@ -499,8 +499,11 @@ checkfree fn fast_u64toa(val: u64, dst: u8[:]) -> i64 {
     }
     var digits: u8[24] = [0; 24];
     let start = u64_dec_digits_back(val, digits);
+    guard start >= 0 && start <= 24 else { return 0; }
     let count = 24 - start;
-    guard start >= 0 && start <= 24 && count > 0 && count <= dst.len else { return 0; }
-    dst[..count].copy_from(digits[start..24]);
+    guard count > 0 && count <= dst.len else { return 0; }
+    let src = digits[start..24];
+    guard src.len == count && src.len <= dst.len else { return 0; }
+    dst[..src.len].copy_from(src);
     return count;
 }
