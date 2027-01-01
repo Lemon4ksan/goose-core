@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/Lemon4ksan/goose-core/compare/v0.1.2...v0.1.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **core:** prove fast_u64toa slice lengths for Goose v2026.8 checkfree ([075e738](https://github.com/Lemon4ksan/goose-core/commit/075e738a3a9f76f0bbcc03c86ec5855112a66d40))
+
 ## [0.1.2](https://github.com/Lemon4ksan/goose-core/compare/v0.1.1...v0.1.2) (2026-12-29)
 
 
